@@ -64,8 +64,8 @@ def load_checkpoint(path: str) -> Tuple[torch.nn.Module, dict]:
     return model, config
 
 
-def square_view(img: np.ndarray, img_size: int):
-    """Letterbox ``img`` into ``img_size``; returns ``(view, scale, pad_x, pad_y)``.
+def fit_view(img: np.ndarray, img_size):
+    """Letterbox ``img`` into ``(width, height)``; returns ``(view, scale, pad_x, pad_y)``.
 
     Letterbox, not centre-crop: cropping threw away up to half of a tall photo
     and made the model fail on exactly the photos users send. This mirrors the
@@ -88,7 +88,7 @@ def predict_corners(model, img: np.ndarray, config: dict) -> Tuple[np.ndarray, n
     Returns ``(corners (4, 2), scores (4,))``.
     """
     img_size = config["data"]["img_size"]
-    view, scale, pad_x, pad_y = square_view(img, img_size)
+    view, scale, pad_x, pad_y = fit_view(img, img_size)
 
     with torch.no_grad():
         outputs = model(to_tensor(view))

@@ -6,6 +6,8 @@ from typing import Any
 
 import yaml
 
+from src.utils.size import size_wh
+
 
 class ConfigError(ValueError):
     """Raised when a config file does not match the schema."""
@@ -15,7 +17,7 @@ SCHEMA: dict[str, Any] = {
     "seed": int,
     "data": {
         "root": str,
-        "img_size": int,
+        "img_size": "size",
         "num_workers": int,
         "augment": bool,
         "framing": bool,
@@ -24,7 +26,7 @@ SCHEMA: dict[str, Any] = {
         "backbone": str,
         "pretrained": bool,
         "fpn_channels": int,
-        "heatmap_size": int,
+        "heatmap_size": "size",
         "sigma": float,
     },
     "train": {
@@ -67,6 +69,15 @@ def _check(node: dict, schema: dict, prefix: str = "") -> None:
             if not isinstance(value, dict):
                 raise ConfigError(f"{path} must be a mapping, got {type(value).__name__}")
             _check(value, expected, f"{path}.")
+        elif expected == "size":
+            ok = (isinstance(value, int) and not isinstance(value, bool)) or (
+                isinstance(value, (list, tuple)) and len(value) == 2
+                and all(isinstance(v, int) and not isinstance(v, bool) for v in value)
+            )
+            if not ok:
+                raise ConfigError(
+                    f"{path} must be an int or [width, height], got {value!r}"
+                )
         else:
             if expected is int and isinstance(value, bool):
                 raise ConfigError(f"{path} must be int, got bool")
@@ -85,10 +96,16 @@ def validate(cfg: dict) -> dict:
             for key, value in defaults.items():
                 node.setdefault(key, value)
     _check(cfg, SCHEMA)
-    img_size = cfg["data"]["img_size"]
-    hm = cfg["model"]["heatmap_size"]
-    if img_size % hm:
-        raise ConfigError(f"data.img_size ({img_size}) must be divisible by model.heatmap_size ({hm})")
+    img_w, img_h = size_wh(cfg["data"]["img_size"])
+    hm_w, hm_h = size_wh(cfg["model"]["heatmap_size"])
+    if img_w % hm_w or img_h % hm_h:
+        raise ConfigError(
+            f"data.img_size ({img_w}x{img_h}) must be divisible by "
+            f"model.heatmap_size ({hm_w}x{hm_h})")
+    if img_w // hm_w != img_h // hm_h:
+        raise ConfigError(
+            "data.img_size and model.heatmap_size must share one stride on "
+            f"both axes, got {img_w // hm_w} and {img_h // hm_h}")
     if cfg["model"]["sigma"] <= 0:
         raise ConfigError("model.sigma must be > 0")
     return cfg

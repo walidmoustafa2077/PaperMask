@@ -16,31 +16,36 @@ from typing import Tuple
 import cv2
 import numpy as np
 
+from src.utils.size import size_wh
+
 # Flat grey, the same value OpenCV's resize border uses by convention.
 PAD_VALUE = 114
 
 
-def letterbox(img: np.ndarray, size: int, pad_value: int = PAD_VALUE
+def letterbox(img: np.ndarray, size: int | tuple[int, int],
+              pad_value: int = PAD_VALUE
               ) -> Tuple[np.ndarray, float, float, float]:
-    """Scale ``img`` to fit ``size`` x ``size`` and pad the rest.
+    """Scale ``img`` to fit ``size`` and pad the rest.
 
-    Returns ``(out, scale, pad_x, pad_y)`` where a pixel ``(x, y)`` in ``img``
-    maps to ``(x * scale + pad_x, y * scale + pad_y)`` in ``out``.
+    ``size`` may be an int (square, legacy) or ``(width, height)``.  Returns
+    ``(out, scale, pad_x, pad_y)`` where a pixel ``(x, y)`` in ``img`` maps to
+    ``(x * scale + pad_x, y * scale + pad_y)`` in ``out``.
     """
+    out_w, out_h = size_wh(size)
     h, w = img.shape[:2]
     if h <= 0 or w <= 0:
         raise ValueError("empty image")
-    scale = min(size / w, size / h)
+    scale = min(out_w / w, out_h / h)
     new_w = max(1, int(round(w * scale)))
     new_h = max(1, int(round(h * scale)))
     # Recompute the scale from the rounded size so the mapping stays exact.
     scale_w = new_w / w
     scale_h = new_h / h
     resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
-    out = np.full((size, size, img.shape[2]), pad_value, dtype=img.dtype) \
-        if img.ndim == 3 else np.full((size, size), pad_value, dtype=img.dtype)
-    pad_x = (size - new_w) // 2
-    pad_y = (size - new_h) // 2
+    out = np.full((out_h, out_w, img.shape[2]), pad_value, dtype=img.dtype) \
+        if img.ndim == 3 else np.full((out_h, out_w), pad_value, dtype=img.dtype)
+    pad_x = (out_w - new_w) // 2
+    pad_y = (out_h - new_h) // 2
     out[pad_y:pad_y + new_h, pad_x:pad_x + new_w] = resized
     return out, (scale_w + scale_h) / 2.0, float(pad_x), float(pad_y)
 

@@ -10,9 +10,10 @@ def write(tmp_path, text):
 
 def test_loads_valid_config(tmp_path):
     cfg = load_config("configs/paper_base.yaml")
-    assert cfg["model"]["heatmap_size"] == 64
-    assert cfg["data"]["img_size"] == 256
-    assert cfg["data"]["img_size"] % cfg["model"]["heatmap_size"] == 0
+    assert cfg["model"]["heatmap_size"] == [48, 64]
+    assert cfg["data"]["img_size"] == [192, 256]
+    assert cfg["data"]["img_size"][0] % cfg["model"]["heatmap_size"][0] == 0
+    assert cfg["data"]["img_size"][1] % cfg["model"]["heatmap_size"][1] == 0
 
 
 def test_unknown_key_raises(tmp_path):

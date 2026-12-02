@@ -8,11 +8,12 @@ import torch
 from shapely.geometry import Polygon
 
 from src.utils.corners import quad_props
+from src.utils.size import size_wh
 
 
 class CornerMetrics:
-    def __init__(self, img_size: int = 256):
-        self.img_size = img_size
+    def __init__(self, img_size: int | tuple[int, int] = 256):
+        self.img_w, self.img_h = size_wh(img_size)
         self.reset()
 
     def reset(self) -> None:
@@ -33,7 +34,7 @@ class CornerMetrics:
         delta = pred - gt                                # (N,4,2)
         abs_err = np.abs(delta)                          # per coordinate, in pixels
         err = np.linalg.norm(delta, axis=-1)             # (N,4) euclidean, for PCK
-        diag = math.hypot(self.img_size, self.img_size)
+        diag = math.hypot(self.img_w, self.img_h)
 
         ious, invalid = [], 0
         for p, g in zip(pred, gt):
@@ -51,7 +52,7 @@ class CornerMetrics:
         return {
             "mae_px": float(abs_err.mean()),
             "rmse_px": float(np.sqrt((delta ** 2).mean())),
-            "nmae": float(abs_err.mean() / self.img_size),
+            "nmae": float(abs_err.mean() / ((self.img_w + self.img_h) / 2.0)),
             "pck1": float((err <= 0.01 * diag).mean()),
             "pck2": float((err <= 0.02 * diag).mean()),
             "pck5": float((err <= 0.05 * diag).mean()),

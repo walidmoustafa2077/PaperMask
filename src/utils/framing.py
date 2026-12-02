@@ -19,21 +19,24 @@ import cv2
 import numpy as np
 
 from src.utils.preprocess import PAD_VALUE
+from src.utils.size import size_wh
 
 
-def reframe(img: np.ndarray, corners: np.ndarray, size: Optional[int] = None,
+def reframe(img: np.ndarray, corners: np.ndarray,
+            size: Optional[int | Tuple[int, int]] = None,
             rng: Optional[np.random.Generator] = None,
             min_scale: float = 0.55, max_scale: float = 1.35,
             pad_value: int = PAD_VALUE) -> Tuple[np.ndarray, np.ndarray]:
     """Scale + place + crop a sample, returning ``(image, corners)``.
 
+    ``size`` is ``(width, height)`` (or one int for a square);
     ``corners`` are pixels in ``img``'s frame and come back in the new frame.
     ``min_scale < 1`` shrinks the scene (grey appears around it), ``max_scale > 1``
     zooms in (the scene is cropped). The caller must validate the result.
     """
     rng = np.random.default_rng() if rng is None else rng
     h, w = img.shape[:2]
-    size = w if size is None else int(size)
+    out_w, out_h = size_wh(size if size is not None else (w, h))
 
     scale = float(rng.uniform(min_scale, max_scale))
     new_w = max(2, int(round(w * scale)))
@@ -42,16 +45,16 @@ def reframe(img: np.ndarray, corners: np.ndarray, size: Optional[int] = None,
     scale_y = new_h / h
     scene = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
-    out = np.full((size, size, img.shape[2]), pad_value, dtype=img.dtype) \
-        if img.ndim == 3 else np.full((size, size), pad_value, dtype=img.dtype)
+    out = np.full((out_h, out_w, img.shape[2]), pad_value, dtype=img.dtype) \
+        if img.ndim == 3 else np.full((out_h, out_w), pad_value, dtype=img.dtype)
 
     # Random placement. When the scene is larger than the frame the offset is
     # negative, which is how the overflow gets cropped.
-    ox = int(round(rng.uniform(min(0, size - new_w), max(0, size - new_w))))
-    oy = int(round(rng.uniform(min(0, size - new_h), max(0, size - new_h))))
+    ox = int(round(rng.uniform(min(0, out_w - new_w), max(0, out_w - new_w))))
+    oy = int(round(rng.uniform(min(0, out_h - new_h), max(0, out_h - new_h))))
 
     sx0, sy0 = max(0, ox), max(0, oy)
-    sx1, sy1 = min(size, ox + new_w), min(size, oy + new_h)
+    sx1, sy1 = min(out_w, ox + new_w), min(out_h, oy + new_h)
     out[sy0:sy1, sx0:sx1] = scene[sy0 - oy:sy1 - oy, sx0 - ox:sx1 - ox]
 
     pts = np.asarray(corners, np.float32).reshape(-1, 2)

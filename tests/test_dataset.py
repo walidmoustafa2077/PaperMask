@@ -75,6 +75,25 @@ def test_order_corners_recovers_flipped_quad():
     assert np.allclose(out, [[51.2, 51.2], [204.8, 51.2], [204.8, 204.8], [51.2, 204.8]])
 
 
+def test_order_corners_handles_rotated_diamond():
+    # A ~25-degree rotated page: the old min(x+y)/min(x-y) heuristic picked
+    # duplicate corners here, collapsing the quad area to ~0.
+    pts = np.array([
+        [0.522264, 0.145168],
+        [0.950934, 0.391452],
+        [0.480272, 0.852171],
+        [0.050816, 0.603466],
+    ], np.float32)
+    out = order_corners(pts)
+    assert np.allclose(out, pts, atol=1e-6)
+    def cross2(u, v):
+        return float(u[0] * v[1] - u[1] * v[0])
+
+    area = 0.5 * abs(cross2(out[1] - out[0], out[2] - out[1])
+                     + cross2(out[2] - out[1], out[3] - out[2]))
+    assert area > 0.1
+
+
 def test_augment_never_leaves_frame(root):
     ds = PaperCornerDataset(str(root), "train", augment=True, seed=0)
     for i in range(30):

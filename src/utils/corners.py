@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import torch
 
+from src.utils.size import size_wh
+
 
 @torch.no_grad()
 def decode_corners(heatmaps: torch.Tensor, offsets: torch.Tensor,
-                   img_size: int) -> tuple[torch.Tensor, torch.Tensor]:
+                   img_size: int | tuple[int, int]
+                   ) -> tuple[torch.Tensor, torch.Tensor]:
     b, n, h, w = heatmaps.shape
-    stride = img_size / h
+    img_w, img_h = size_wh(img_size)
+    stride_x = img_w / w
+    stride_y = img_h / h
     flat = heatmaps.view(b, n, -1)
     scores, idx = flat.max(dim=-1)
     iy, ix = idx // w, idx % w
@@ -18,8 +23,8 @@ def decode_corners(heatmaps: torch.Tensor, offsets: torch.Tensor,
     ox = offsets[bi, 2 * ci, iy, ix]
     oy = offsets[bi, 2 * ci + 1, iy, ix]
 
-    x = (ix.to(heatmaps.dtype) + ox) * stride
-    y = (iy.to(heatmaps.dtype) + oy) * stride
+    x = (ix.to(heatmaps.dtype) + ox) * stride_x
+    y = (iy.to(heatmaps.dtype) + oy) * stride_y
     return torch.stack([x, y], dim=-1), scores
 
 

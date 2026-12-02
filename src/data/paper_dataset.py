@@ -12,6 +12,7 @@ from torch.utils.data import Dataset
 
 from src.utils.framing import reframe
 from src.utils.preprocess import letterbox
+from src.utils.size import size_wh
 
 SPLITS = ("train", "val", "test")
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
@@ -34,7 +35,13 @@ def _fail(msg: str) -> None:
     raise PreflightError(msg)
 
 
-def preflight(root: str, splits=SPLITS) -> dict[str, int]:
+def preflight(root: str, splits=SPLITS, sample: int = 0) -> dict[str, int]:
+    """Check the dataset contract.
+
+    ``sample=0`` validates every label and image, which is slow on network
+    mounts (50k ``stat`` calls on Kaggle). Training uses a small sample and
+    relies on the loader for the rest; ``--preflight`` uses the full scan.
+    """
     base = resolve_data_root(root)
     counts: dict[str, int] = {}
     for split in splits:
@@ -51,11 +58,18 @@ def preflight(root: str, splits=SPLITS) -> dict[str, int]:
         if not isinstance(labels, dict) or any(not isinstance(v, list) for v in labels.values()):
             _fail(f"{labels_path}: not a filename->corners map (legacy [{{'value':..}}] shape?)")
 
-        missing = [k for k in labels if not (d / "images" / k).is_file()]
+        # A full walk is one ``stat`` per image. On Kaggle's FUSE mount that
+        # is ~50k round-trips and dominates startup, so training only checks
+        # the first ``sample`` entries. ``--preflight`` keeps sample=0.
+        checked = list(labels.items())
+        if sample > 0:
+            checked = checked[:sample]
+
+        missing = [k for k, _ in checked if not (d / "images" / k).is_file()]
         if missing:
             _fail(f"{split}: {len(missing)} labels have no image, e.g. {missing[:5]}")
 
-        for name, quad in labels.items():
+        for name, quad in checked:
             if not (isinstance(quad, list) and len(quad) == 4):
                 _fail(f"{split}/{name}: expected exactly 4 points, got {len(quad) if isinstance(quad, list) else type(quad)}")
             pts = np.asarray(quad, np.float32)
@@ -81,18 +95,52 @@ def _cross2(u: np.ndarray, v: np.ndarray) -> float:
 
 
 def order_corners(pts: np.ndarray) -> np.ndarray:
-    """Return TL, TR, BR, BL. Robust for rotations smaller than ~45 degrees."""
+    """Return TL, TR, BR, BL for a convex page quad.
+
+    The old min-sum/max-sum heuristic breaks as soon as the page is rotated
+    more than ~20 degrees: the sum ranking of the top and left corners can
+    swap, producing duplicate corners.  Sort cyclically around the centroid
+    first, then pick the corner whose outgoing edge points right and whose
+    incoming edge points up.  This is stable for the rotations and mild
+    perspective in real phone photos.
+    """
     pts = np.asarray(pts, np.float32)
-    s = pts.sum(1)
-    d = pts[:, 0] - pts[:, 1]
-    return np.stack([pts[np.argmin(s)], pts[np.argmax(d)], pts[np.argmax(s)], pts[np.argmin(d)]])
+    if pts.shape != (4, 2):
+        raise ValueError("order_corners expects a (4, 2) array")
+    centre = pts.mean(axis=0, keepdims=True)
+    rel = pts - centre
+    cyclic = pts[np.argsort(np.arctan2(rel[:, 1], rel[:, 0]))]
+
+    best_i, best_score = 0, -1e9
+    for i in range(4):
+        cur = cyclic[i]
+        prev = cyclic[(i - 1) % 4]
+        nxt = cyclic[(i + 1) % 4]
+        e_prev = cur - prev
+        e_next = nxt - cur
+        n_prev = float(np.linalg.norm(e_prev)) + 1e-6
+        n_next = float(np.linalg.norm(e_next)) + 1e-6
+        # TL: top edge points +x, left edge points -y (image y grows down).
+        score = (e_next[0] / n_next) - (e_prev[1] / n_prev)
+        if score > best_score:
+            best_i, best_score = i, score
+
+    out = np.roll(cyclic, -best_i, axis=0)
+    signed = (np.dot(out[:, 0], np.roll(out[:, 1], -1))
+              - np.dot(out[:, 1], np.roll(out[:, 0], -1)))
+    if signed < 0:
+        out = out[[0, 3, 2, 1]]
+    return out
 
 
-def valid_quad(pts: np.ndarray, img_size: int) -> bool:
+def valid_quad(pts: np.ndarray, img_size) -> bool:
     pts = np.asarray(pts, np.float32)
     if pts.shape != (4, 2) or len(np.unique(pts, axis=0)) != 4:
         return False
-    if pts.min() < 0 or pts.max() > img_size:
+    img_w, img_h = size_wh(img_size)
+    if pts[:, 0].min() < 0 or pts[:, 0].max() > img_w:
+        return False
+    if pts[:, 1].min() < 0 or pts[:, 1].max() > img_h:
         return False
     if _area(pts) < MIN_AREA:
         return False
@@ -123,14 +171,15 @@ def _train_transform(img_size: int) -> A.Compose:
 
 
 class PaperCornerDataset(Dataset):
-    def __init__(self, root: str, split: str, img_size: int = 256,
+    def __init__(self, root: str, split: str, img_size=256,
                  augment: bool = False, seed: int = 0, repeat: int = 1,
                  framing: bool = False):
         if split not in SPLITS:
             raise ValueError(f"split must be one of {SPLITS}")
         self.root = resolve_data_root(root)
         self.split = split
-        self.img_size = img_size
+        self.img_size = size_wh(img_size)
+        self.img_w, self.img_h = self.img_size
         self.augment = augment
         self.framing = framing
         self.repeat = repeat
@@ -156,7 +205,7 @@ class PaperCornerDataset(Dataset):
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         corners_px = np.asarray(self.labels[name], np.float32) * np.array(
             [rgb.shape[1], rgb.shape[0]], np.float32)
-        if rgb.shape[:2] != (self.img_size, self.img_size):
+        if rgb.shape[:2] != (self.img_h, self.img_w):
             # Letterbox, never squash: a non-square source keeps its geometry.
             rgb, scale, pad_x, pad_y = letterbox(rgb, self.img_size)
             corners_px = corners_px * scale + np.array([pad_x, pad_y], np.float32)

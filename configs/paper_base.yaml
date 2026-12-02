@@ -2,7 +2,8 @@ seed: 42
 
 data:
   root: data/nexadoc-50k        # <root>/papermask/{train,val,test}/...
-  img_size: 256
+  # [width, height] — 3:4 portrait, matching the NexaDoc 192x256 frame.
+  img_size: [192, 256]
   num_workers: 4
   augment: true
   framing: true
@@ -11,7 +12,8 @@ model:
   backbone: mobilenet_v3_small
   pretrained: true
   fpn_channels: 64
-  heatmap_size: 64
+  # [width, height] at stride 4.
+  heatmap_size: [48, 64]
   sigma: 2.0
 
 train:

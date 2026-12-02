@@ -10,6 +10,7 @@ import torch
 
 from src.config import ConfigError, validate
 from src.models.paper_corner import build_model
+from src.utils.size import size_wh
 
 ARCH_VERSION = 2
 OPSET = 17
@@ -41,9 +42,13 @@ def export(checkpoint: str, output_dir: str) -> Path:
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
 
-    img_size = cfg["data"]["img_size"]
-    hm_size = cfg["model"]["heatmap_size"]
-    stride = img_size // hm_size
+    img_w, img_h = size_wh(cfg["data"]["img_size"])
+    hm_w, hm_h = size_wh(cfg["model"]["heatmap_size"])
+    stride_x = img_w // hm_w
+    stride_y = img_h // hm_h
+    if stride_x != stride_y:
+        raise SystemExit(f"non-uniform stride {stride_x}x{stride_y} is not supported")
+    stride = stride_x
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -51,7 +56,7 @@ def export(checkpoint: str, output_dir: str) -> Path:
 
     wrapper = _ExportWrapper(model)
     wrapper.eval()
-    dummy = torch.randn(1, 3, img_size, img_size)
+    dummy = torch.randn(1, 3, img_h, img_w)
 
     torch.onnx.export(
         wrapper,
@@ -87,8 +92,8 @@ def export(checkpoint: str, output_dir: str) -> Path:
         "confidence_threshold": 0.3,
         "input": {
             "name": "image",
-            "height": img_size,
-            "width": img_size,
+            "height": img_h,
+            "width": img_w,
             "layout": "nchw",
             "mean": IMAGENET_MEAN,
             "std": IMAGENET_STD,
@@ -97,7 +102,9 @@ def export(checkpoint: str, output_dir: str) -> Path:
             "heatmaps": "heatmaps",
             "offsets": "offsets",
             "stride": stride,
-            "heatmap_size": hm_size,
+            "heatmap_size": max(hm_w, hm_h),
+            "heatmap_width": hm_w,
+            "heatmap_height": hm_h,
         },
         "parity": {"max_abs_diff": max(diffs), "tolerance": PARITY_TOL, "opset": OPSET},
     }

@@ -10,7 +10,7 @@ heatmap grid. The exported ONNX runs in the .NET console app in ~1 MB.
 
 | | |
 |---|---|
-| Input | 256×256 RGB, ImageNet normalization |
+| Input | 192×256 RGB (`W×H`, 3:4), ImageNet normalization |
 | Heatmap | 4×64×64, stride 4, Gaussian σ = 2 cells |
 | Offsets | 8×64×64, one (dx, dy) per corner |
 | Parameters | ~0.33 M |
@@ -48,6 +48,9 @@ Training data comes from the synthetic document generator
 (`nexa-doc-dataset`), published as
 [kaggle.com/datasets/walidmostafa77/nexadoc-50k](https://www.kaggle.com/datasets/walidmostafa77/nexadoc-50k).
 Only the `papermask` task is used: 20,000 samples, already split 80/10/10.
+Images and the model input are **192×256** (`W×H`, 3:4 phone framing). The
+loader letterboxes anything that is not already 3:4 into that frame; the ONNX
+export and the .NET app read `width`/`height` from `model.json`.
 
 ```
 <root>/papermask/{train,val,test}/images/NNNNN.jpg
@@ -131,8 +134,8 @@ python -m src.export --checkpoint runs/paper_base/best.pth --output-dir exports
 
 `export.py` refuses to leave a broken artifact behind: it runs the ONNX graph
 against the PyTorch reference and deletes the file if `max |diff| > 1e-4`.
-`model.json` carries everything the C# side needs (input names/size, mean/std,
-heatmap size, stride, corner order, confidence threshold).
+`model.json` carries everything the C# side needs (input names, width/height,
+mean/std, heatmap width/height, stride, corner order, confidence threshold).
 
 ## Refine / label
 
@@ -165,9 +168,9 @@ pytest -m slow    # ONNX export + parity
 
 ## Note on `image_labling.py`
 
-This is the original click labeler and it still writes **pixel** coordinates in
-the pre-2026 format. It is kept for reference only; the current contract is
-normalized coordinates, which `refine_corners.py` produces.
+The original click labeler wrote **pixel** coordinates in the pre-2026 format.
+It has been archived to `../_archive/scripts/PaperMask/image_labling.py`; the
+current contract is normalized coordinates, which `refine_corners.py` produces.
 
 ## License
 

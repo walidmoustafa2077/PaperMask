@@ -5,32 +5,42 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from src.utils.size import size_wh
 
-def encode_targets(corners_px: torch.Tensor, img_size: int, heatmap_size: int,
+
+def encode_targets(corners_px: torch.Tensor, img_size: int | tuple,
+                   heatmap_size: int | tuple,
                    sigma: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     b, n, _ = corners_px.shape
     device = corners_px.device
-    stride = img_size / heatmap_size
+    img_w, img_h = size_wh(img_size)
+    hm_w, hm_h = size_wh(heatmap_size)
+    stride_x = img_w / hm_w
+    stride_y = img_h / hm_h
 
-    hm_coord = corners_px / stride
+    hm_coord = corners_px / torch.tensor(
+        [stride_x, stride_y], device=device, dtype=corners_px.dtype)
     # The Gaussian is centred on the exact sub-pixel position, so the decoded argmax is the
     # nearest cell, with ties (frac == 0.5) resolved downwards exactly like torch.max's
     # first-index rule. Offsets are stored on that cell, which keeps decode exact:
     #   (cell + offset) * stride == corner
     base = torch.floor(hm_coord)
     frac = hm_coord - base
-    cells = torch.where(frac > 0.5, base + 1.0, base).clamp(0, heatmap_size - 1).long()
+    cells = torch.where(frac > 0.5, base + 1.0, base)
+    cells[..., 0] = cells[..., 0].clamp(0, hm_w - 1)
+    cells[..., 1] = cells[..., 1].clamp(0, hm_h - 1)
+    cells = cells.long()
     offsets = hm_coord - cells.to(hm_coord.dtype)
 
-    ys = torch.arange(heatmap_size, device=device, dtype=torch.float32).view(1, 1, -1, 1)
-    xs = torch.arange(heatmap_size, device=device, dtype=torch.float32).view(1, 1, 1, -1)
+    ys = torch.arange(hm_h, device=device, dtype=torch.float32).view(1, 1, -1, 1)
+    xs = torch.arange(hm_w, device=device, dtype=torch.float32).view(1, 1, 1, -1)
 
     dx = xs - hm_coord[..., 0].view(b, n, 1, 1)
     dy = ys - hm_coord[..., 1].view(b, n, 1, 1)
     hm = torch.exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma))
 
-    mask = torch.zeros(b, n, heatmap_size, heatmap_size, device=device)
-    off = torch.zeros(b, 2 * n, heatmap_size, heatmap_size, device=device)
+    mask = torch.zeros(b, n, hm_h, hm_w, device=device)
+    off = torch.zeros(b, 2 * n, hm_h, hm_w, device=device)
 
     bi = torch.arange(b, device=device).view(b, 1).expand(b, n)
     ci = torch.arange(n, device=device).view(1, n).expand(b, n)
@@ -49,8 +59,8 @@ class CornerLoss(nn.Module):
         self.sigma = sigma
 
     def forward(self, logits: torch.Tensor, offsets: torch.Tensor,
-                corners_px: torch.Tensor, img_size: int,
-                heatmap_size: int) -> dict[str, torch.Tensor]:
+                corners_px: torch.Tensor, img_size: int | tuple,
+                heatmap_size: int | tuple) -> dict[str, torch.Tensor]:
         b = logits.shape[0]
         target, off_t, mask = encode_targets(corners_px, img_size, heatmap_size, self.sigma)
 

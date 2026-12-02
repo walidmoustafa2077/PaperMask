@@ -27,8 +27,10 @@ class Program
     sealed class ModelMeta
     {
         public int ArchVersion = 2;
-        public int InputSize = 256;
-        public int HeatmapSize = 64;
+        public int InputWidth = 192;
+        public int InputHeight = 256;
+        public int HeatmapWidth = 48;
+        public int HeatmapHeight = 64;
         public int Stride = 4;
         public string InputName = "image";
         public string HeatmapName = "heatmaps";
@@ -53,7 +55,9 @@ class Program
             if (root.TryGetProperty("input", out var input))
             {
                 if (input.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } s) meta.InputName = s;
-                if (input.TryGetProperty("height", out var hh)) meta.InputSize = hh.GetInt32();
+                if (input.TryGetProperty("height", out var hh)) meta.InputHeight = hh.GetInt32();
+                if (input.TryGetProperty("width", out var ww)) meta.InputWidth = ww.GetInt32();
+                else meta.InputWidth = meta.InputHeight;
                 if (input.TryGetProperty("mean", out var mean)) meta.Mean = mean.EnumerateArray().Select(e => e.GetSingle()).ToArray();
                 if (input.TryGetProperty("std", out var std)) meta.Std = std.EnumerateArray().Select(e => e.GetSingle()).ToArray();
             }
@@ -63,7 +67,10 @@ class Program
                 if (output.TryGetProperty("heatmaps", out var hm) && hm.GetString() is { Length: > 0 } hs) meta.HeatmapName = hs;
                 if (output.TryGetProperty("offsets", out var off) && off.GetString() is { Length: > 0 } os) meta.OffsetName = os;
                 if (output.TryGetProperty("stride", out var st)) meta.Stride = st.GetInt32();
-                if (output.TryGetProperty("heatmap_size", out var hsz)) meta.HeatmapSize = hsz.GetInt32();
+                if (output.TryGetProperty("heatmap_height", out var hh)) meta.HeatmapHeight = hh.GetInt32();
+                else if (output.TryGetProperty("heatmap_size", out var hsz)) meta.HeatmapHeight = hsz.GetInt32();
+                if (output.TryGetProperty("heatmap_width", out var hw)) meta.HeatmapWidth = hw.GetInt32();
+                else meta.HeatmapWidth = meta.HeatmapHeight;
             }
 
             if (meta.Mean.Length != 3 || meta.Std.Length != 3)
@@ -102,7 +109,7 @@ class Program
             Session = new InferenceSession(modelPath);
             Console.WriteLine($"Model: {Path.GetFileName(modelPath)}");
             Console.WriteLine($"Meta:  {(File.Exists(metaPath) ? "model.json" : "defaults (no model.json found)")}");
-            Console.WriteLine($"Input: {Meta.InputName} {Meta.InputSize}x{Meta.InputSize}, heatmap {Meta.HeatmapSize}, stride {Meta.Stride}, threshold {Meta.ConfidenceThreshold:0.00}");
+            Console.WriteLine($"Input: {Meta.InputName} {Meta.InputWidth}x{Meta.InputHeight} (WxH), heatmap {Meta.HeatmapWidth}x{Meta.HeatmapHeight}, stride {Meta.Stride}, threshold {Meta.ConfidenceThreshold:0.00}");
             if (!Session.OutputMetadata.ContainsKey(Meta.OffsetName))
                 Console.WriteLine($"WARNING: model has no '{Meta.OffsetName}' output - falling back to integer-cell corners.");
             Console.WriteLine();
@@ -174,19 +181,25 @@ class Program
     {
         rejectReason = null;
 
-        // The model was trained on square views of the page. Rather than squashing a
-        // non-square photo (which distorts the page and biases every corner), take the
-        // largest centred square and remember where it came from so corners map back.
-        int side = Math.Min(image.Width, image.Height);
-        int offsetX = (image.Width - side) / 2;
-        int offsetY = (image.Height - side) / 2;
+        // Letterbox: scale the photo to fit the 192x256 model frame and pad the
+        // unused strip with grey. This is exactly what src/utils/preprocess.py
+        // does in Python; centre-cropping here would disagree with training.
+        int inW = Meta.InputWidth;
+        int inH = Meta.InputHeight;
+        double scale = Math.Min((double)inW / image.Width, (double)inH / image.Height);
+        int newW = Math.Max(1, (int)Math.Round(image.Width * scale));
+        int newH = Math.Max(1, (int)Math.Round(image.Height * scale));
+        int padX = (inW - newW) / 2;
+        int padY = (inH - newH) / 2;
 
-        using var square = new Mat(image, new Rect(offsetX, offsetY, side, side));
         using var resized = new Mat();
-        Cv2.Resize(square, resized, new Size(Meta.InputSize, Meta.InputSize), interpolation: InterpolationFlags.Area);
+        Cv2.Resize(image, resized, new Size(newW, newH), interpolation: InterpolationFlags.Area);
+        using var canvas = new Mat(new Size(inW, inH), image.Type(), new Scalar(114, 114, 114));
+        using (var roi = new Mat(canvas, new Rect(padX, padY, newW, newH)))
+            resized.CopyTo(roi);
 
-        var pixelData = ToNormalizedChw(resized, Meta.Mean, Meta.Std, Meta.InputSize);
-        var inputTensor = new DenseTensor<float>(pixelData, new[] { 1, 3, Meta.InputSize, Meta.InputSize });
+        var pixelData = ToNormalizedChw(canvas, Meta.Mean, Meta.Std, inW, inH);
+        var inputTensor = new DenseTensor<float>(pixelData, new[] { 1, 3, inH, inW });
         var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(Meta.InputName, inputTensor) };
 
         using var results = Session!.Run(inputs);
@@ -203,18 +216,22 @@ class Program
         }
         else
         {
-            offsets = new float[8 * Meta.HeatmapSize * Meta.HeatmapSize];
+            offsets = new float[8 * Meta.HeatmapWidth * Meta.HeatmapHeight];
         }
 
-        int hm = Meta.HeatmapSize;
-        var corners = Decode(heatmaps, offsets, 4, hm, hm, Meta.Stride);
+        int hmW = Meta.HeatmapWidth;
+        int hmH = Meta.HeatmapHeight;
+        // Model-space strides are derived from the metadata sizes; both axes
+        // are 4 for 192x256 -> 48x64.
+        int strideX = inW / hmW;
+        int strideY = inH / hmH;
+        var corners = Decode(heatmaps, offsets, 4, hmH, hmW, strideX, strideY);
         if (Environment.GetEnvironmentVariable("PAPERMASK_DEBUG_DECODE") == "1")
             Console.WriteLine("decode: " + string.Join(", ", corners.Select(c => $"({c.X:0.###},{c.Y:0.###},{c.Score:0.####})")));
 
-        // Back to source pixels: 256-space -> square crop -> original image.
-        double scale = (double)side / Meta.InputSize;
+        // Back to source pixels: model frame -> remove letterbox padding -> original.
         var mapped = corners
-            .Select(c => new Corner(offsetX + c.X * scale, offsetY + c.Y * scale, c.Score))
+            .Select(c => new Corner((c.X - padX) / scale, (c.Y - padY) / scale, c.Score))
             .ToArray();
 
         if (mapped.Any(c => c.Score < Meta.ConfidenceThreshold))
@@ -232,21 +249,21 @@ class Program
         return mapped;
     }
 
-    static float[] ToNormalizedChw(Mat bgr, float[] mean, float[] std, int size)
+    static float[] ToNormalizedChw(Mat bgr, float[] mean, float[] std, int width, int height)
     {
         using var floatMat = new Mat();
         bgr.ConvertTo(floatMat, MatType.CV_32FC3, 1.0 / 255.0);
 
-        var chw = new float[3 * size * size];
-        int plane = size * size;
+        var chw = new float[3 * width * height];
+        int plane = width * height;
         var indexer = floatMat.GetGenericIndexer<Vec3f>();
 
-        for (int y = 0; y < size; y++)
+        for (int y = 0; y < height; y++)
         {
-            for (int x = 0; x < size; x++)
+            for (int x = 0; x < width; x++)
             {
                 var pixel = indexer[y, x];
-                int i = y * size + x;
+                int i = y * width + x;
                 chw[0 * plane + i] = (pixel.Item2 - mean[0]) / std[0]; // R
                 chw[1 * plane + i] = (pixel.Item1 - mean[1]) / std[1]; // G
                 chw[2 * plane + i] = (pixel.Item0 - mean[2]) / std[2]; // B
@@ -257,7 +274,7 @@ class Program
     }
 
     /// <summary>Mirrors <c>decode_corners</c> in <c>src/utils/corners.py</c>.</summary>
-    internal static Corner[] Decode(float[] heatmaps, float[] offsets, int corners, int h, int w, int stride)
+    internal static Corner[] Decode(float[] heatmaps, float[] offsets, int corners, int h, int w, int strideX, int strideY)
     {
         var result = new Corner[corners];
         int plane = h * w;
@@ -283,7 +300,7 @@ class Program
             float ox = offsets[(2 * c) * plane + best];
             float oy = offsets[(2 * c + 1) * plane + best];
 
-            result[c] = new Corner((ix + ox) * stride, (iy + oy) * stride, bestValue);
+            result[c] = new Corner((ix + ox) * strideX, (iy + oy) * strideY, bestValue);
         }
 
         return result;

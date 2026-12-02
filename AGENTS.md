@@ -17,7 +17,7 @@ strides 4/8/16/32) → two heads:
 
 | Head | Shape | Notes |
 |---|---|---|
-| heatmap | (B,4,64,64) | sigmoid, bias init −4.6, Gaussian σ=2 cells |
+| heatmap | (B,4,64,48) | sigmoid, bias init −4.6, Gaussian σ=2 cells |
 | offsets | (B,8,64,64) | one (dx,dy) per corner, zero-init, in cells |
 
 ~0.33 M params. Decode is `(argmax + offset) * 4` → sub-pixel corners in input
@@ -44,7 +44,7 @@ src/utils/preprocess.py    letterbox (scale-to-fit + grey pad) + point mapping
 src/utils/framing.py       reframe: random scale/position, labels follow
 src/data/make_framing.py   bake reframed samples into a static dataset
 refine_corners.py          --checkpoint --images-dir --output [--auto]
-image_labling*.py          legacy pixel-space labelers (do not extend)
+image_labling*.py          archived to ../_archive/scripts/PaperMask/
 dotnet_project/            PaperMask.Console.csproj — build with the .csproj path
 kaggle/papermask.ipynb     cloud training (clones this public repo)
 configs/paper_base.yaml    the only config
@@ -65,13 +65,13 @@ tests/                     pytest (42 fast + 4 slow)
 ## Data contract
 
 ```
-<root>/papermask/{train,val,test}/images/NNNNN.jpg
+<root>/papermask/{train,val,test}/images/NNNNN.jpg   192×256 (W×H), 3:4
 <root>/papermask/{train,val,test}/labels.json   {"00000.jpg": [[x,y]×4]} normalized
 ```
 
 Splits are produced by the generator and must **never** be re-shuffled. The
 loader accepts `<root>/papermask` or a root that already contains `train/`,
-`val/`, `test/`.
+`val/`, `test/`, and letterboxes any non-3:4 source to the 192×256 model input.
 
 ## Five things that will bite you
 
@@ -87,7 +87,7 @@ loader accepts `<root>/papermask` or a root that already contains `train/`,
    Python now letterboxes (`src/utils/preprocess.py`): scale-to-fit + grey pad,
    geometry preserved. The .NET app takes the largest centred square crop,
    which throws away up to half of a tall photo and is measurably worse
-   (`docs/reports/2026-11-01-real-photo-evaluation.md`). Port `letterbox` to C#
+   (`docs/reports/2026-11-01-real-photo-evaluation.md`). C# now letterboxes too;
    as the last step, then re-run the parity check.
 5. **Framing augmentation is the fix for real photos, not preprocessing.**
    `data.framing: true` rescales each sample 0.55–1.35× and re-places it, so the
@@ -121,7 +121,8 @@ artifact (untrained model, low confidence) — expected.
    intended fixtures).
 3. `confidence_threshold` (0.3 from `model.json`) is enforced in C# only, not
    in `evaluate.py` — deliberate, so recall loss stays visible.
-4. Legacy `image_labling*.py` still have hardcoded absolute paths and write
-   pixel coordinates. `refine_corners.py` is the supported tool.
-5. The .NET app still centre-crops instead of letterboxing (item 4 above) and
-   still ships `paper_corner.onnx` built by the previous run.
+4. Legacy `image_labling*.py` (now archived) had hardcoded absolute paths and
+   wrote pixel coordinates. `refine_corners.py` is the supported tool.
+5. The .NET app now letterboxes correctly, but the shipped
+   `paper_corner.onnx` is still from the previous run and must be re-exported
+   after retraining at 192×256.
